@@ -23,6 +23,7 @@ import {
     CaseLineCount,
     collectBraceDelimitedBlockLazy,
     collectSourceSwitchBlocks,
+    collectRelatedSwitches,
     countCases,
     countElseIfChainBranches,
     isNestedInsideElseBlock,
@@ -51,6 +52,7 @@ interface SwitchIssueParams {
     method: ArkMethod;
     caseCount: number;
     caseLineCounts: CaseLineCount[];
+    groupedSelector?: string;
     line: number;
     endLine: number;
     startCol: number;
@@ -187,7 +189,8 @@ export class SwitchStatementCheck extends BaseRuleChecker<SwitchStatementRuleOpt
     /** Scan raw source so reports are anchored to the actual switch node. */
     private detectFromSource(method: ArkMethod, code: string): void {
         const lines = code.split(/\r?\n/);
-        for (const block of collectSourceSwitchBlocks(lines)) {
+        const blocks = collectSourceSwitchBlocks(lines);
+        for (const block of blocks) {
             const caseCount = countCases(block.text);
             if (caseCount < this.getCaseThreshold()) {
                 continue;
@@ -203,6 +206,21 @@ export class SwitchStatementCheck extends BaseRuleChecker<SwitchStatementRuleOpt
                 startCol: block.switchColumn,
                 endCol: block.switchColumn + 1,
                 filePath: method.getDeclaringArkFile()?.getFilePath() ?? "",
+            });
+        }
+        for (const related of collectRelatedSwitches(blocks, this.getCaseThreshold())) {
+            const { first, last, selector, cases } = related;
+            const line = this.toAbsoluteSourceLine(method, first.startLineIndex + 1);
+            this.reportSwitchOnce({
+                method,
+                caseCount: cases.length,
+                caseLineCounts: cases,
+                line,
+                endLine: this.toAbsoluteSourceLine(method, last.endLineIndex + 1),
+                startCol: first.switchColumn,
+                endCol: first.switchColumn + 6,
+                filePath: method.getDeclaringArkFile()?.getFilePath() ?? "",
+                groupedSelector: selector
             });
         }
     }
@@ -294,7 +312,11 @@ export class SwitchStatementCheck extends BaseRuleChecker<SwitchStatementRuleOpt
             line,
             startCol,
             endCol,
-            description,
+            description: params.groupedSelector
+                ? "Related switch statements with " + caseCount + " combined cases for '"
+                    + params.groupedSelector + "' in method '" + method.getName()
+                    + "'. Consider consolidating the dispatch. Case line counts: " + caseLineSummary + "."
+                : description,
             filePath,
             methodName: method.getName(),
         });

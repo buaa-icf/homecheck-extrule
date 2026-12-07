@@ -29,10 +29,12 @@ export interface FeatureEnvyMetrics {
     lda: number;
     cpfd: number;
     dominantProvider: string;
+    dominantAccesses: number;
 }
 
 export interface FeatureEnvyAnalysisResult {
     metrics: FeatureEnvyMetrics;
+    instanceMetrics: FeatureEnvyMetrics;
     pureMappingAdapter: boolean;
 }
 
@@ -215,25 +217,38 @@ export class FeatureEnvyAnalyzer {
     ) {}
 
     public analyze(stmts: Stmt[]): FeatureEnvyAnalysisResult {
-        const metrics = this.collectMetrics(stmts);
+        const { metrics, instanceMetrics } = this.collectMetrics(stmts);
         return {
             metrics,
+            instanceMetrics,
             pureMappingAdapter: metrics.dominantProvider !== "" && this.isPureMappingAdapterMethod(stmts)
         };
     }
 
-    private collectMetrics(stmts: Stmt[]): FeatureEnvyMetrics {
+    private collectMetrics(stmts: Stmt[]): Pick<FeatureEnvyAnalysisResult, "metrics" | "instanceMetrics"> {
         let localDataAccesses = 0;
-        let foreignDataAccesses = 0;
-        const providerAccessCount = new Map<string, number>();
+        const providerAccesses = new Map<string, number>();
+        const instanceAccesses = new Map<string, number>();
+        const isDomainProvider = new Map<string, boolean>();
+
+        const countAccess = (provider: string, instance: boolean): void => {
+            incrementCount(providerAccesses, provider);
+            if (!instance) {
+                return;
+            }
+            const movable = isDomainProvider.get(provider) ?? !isNonMovableFeatureEnvyTarget(provider);
+            isDomainProvider.set(provider, movable);
+            if (movable) {
+                incrementCount(instanceAccesses, provider);
+            }
+        };
 
         for (const stmt of stmts) {
             const fieldAccess = this.classifyFieldAccess(stmt);
             if (fieldAccess.kind === "local") {
                 localDataAccesses++;
             } else if (fieldAccess.kind === "foreign") {
-                foreignDataAccesses++;
-                incrementCount(providerAccessCount, fieldAccess.provider);
+                countAccess(fieldAccess.provider, true);
             }
 
             if (this.isLocalFieldWrite(stmt)) {
@@ -242,21 +257,35 @@ export class FeatureEnvyAnalyzer {
 
             this.forEachUniqueInvoke(stmt, (invoke) => {
                 const provider = this.resolveInvokeProvider(invoke);
-                if (!this.isForeignProvider(provider)) {
-                    return;
+                if (this.isForeignProvider(provider)) {
+                    const hasReceiver = typeof (invoke as { getBase?: () => ValueLike }).getBase === "function";
+                    countAccess(provider, hasReceiver && !this.isConstructorInvoke(invoke));
                 }
-
-                foreignDataAccesses++;
-                incrementCount(providerAccessCount, provider);
             });
         }
 
-        const totalDataAccesses = localDataAccesses + foreignDataAccesses;
+        // Treat calls to static utilities, logging, construction and container
+        // navigation as context when judging where instance behavior belongs.
+        const repeatedInstances = new Map([...instanceAccesses].filter(([, count]) => count > 1));
         return {
-            atfd: foreignDataAccesses,
-            lda: totalDataAccesses === 0 ? 1 : localDataAccesses / totalDataAccesses,
-            cpfd: providerAccessCount.size,
-            dominantProvider: this.findDominantProvider(providerAccessCount),
+            metrics: this.buildMetrics(providerAccesses, localDataAccesses),
+            instanceMetrics: this.buildMetrics(repeatedInstances, localDataAccesses)
+        };
+    }
+
+    private buildMetrics(providers: Map<string, number>, localAccesses: number): FeatureEnvyMetrics {
+        let atfd = 0;
+        for (const count of providers.values()) {
+            atfd += count;
+        }
+        const total = localAccesses + atfd;
+        const dominantProvider = this.findDominantProvider(providers);
+        return {
+            atfd,
+            lda: total === 0 ? 1 : localAccesses / total,
+            cpfd: providers.size,
+            dominantProvider,
+            dominantAccesses: providers.get(dominantProvider) ?? 0,
         };
     }
 

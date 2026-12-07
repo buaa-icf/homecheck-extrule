@@ -264,3 +264,69 @@ export function countElseIfChainBranches(tokens: ConditionalToken[], startIndex:
 
     return branches;
 }
+
+
+interface RelatedSwitchGroup {
+    first: SourceSwitchBlock;
+    last: SourceSwitchBlock;
+    selector: string;
+    cases: CaseLineCount[];
+}
+
+/**
+ * Dispatch can be split across sibling conditions or callbacks. Only combine
+ * simple selectors when the cases also share a literal or a qualified case family.
+ */
+export function collectRelatedSwitches(blocks: SourceSwitchBlock[], threshold: number): RelatedSwitchGroup[] {
+    const groups = new Map<string, { block: SourceSwitchBlock; cases: CaseLineCount[]; keys: Set<string> }[]>();
+    for (const block of blocks) {
+        const rawSelector = /\bswitch\s*\(\s*([$\w]+(?:\s*\.\s*[$\w]+)*)\s*\)/.exec(block.text)?.[1];
+        if (!rawSelector) {
+            continue;
+        }
+        const selector = rawSelector.replace(/\s/g, "");
+        const cases = calculateCaseLineCounts(block.text);
+        const keys = new Set(cases.filter(item => item.label !== "default").map(item => {
+            const qualifier = /^([$\w]+(?:\.[$\w]+)*)\.[$\w]+$/.exec(item.label)?.[1];
+            return qualifier ?? item.label;
+        }));
+        const group = groups.get(selector) ?? [];
+        group.push({ block, cases, keys });
+        groups.set(selector, group);
+    }
+
+    const results: RelatedSwitchGroup[] = [];
+    for (const [selector, group] of groups) {
+        if (group.length < 2 || group.some(item => item.cases.length >= threshold)) {
+            continue;
+        }
+        // Share a concrete case family within one group. Combining disjoint
+        // groups just because their selectors have the same spelling is unsafe.
+        const byCaseFamily = new Map<string, typeof group>();
+        for (const item of group) {
+            if (item.cases.length < 2) {
+                continue;
+            }
+            for (const key of item.keys) {
+                const family = byCaseFamily.get(key) ?? [];
+                family.push(item);
+                byCaseFamily.set(key, family);
+            }
+        }
+
+        let best: RelatedSwitchGroup | undefined;
+        for (const family of byCaseFamily.values()) {
+            if (family.length < 2) {
+                continue;
+            }
+            const cases = family.flatMap(item => item.cases);
+            if (cases.length >= threshold && (!best || cases.length > best.cases.length)) {
+                best = { first: family[0].block, last: family[family.length - 1].block, selector, cases };
+            }
+        }
+        if (best) {
+            results.push(best);
+        }
+    }
+    return results;
+}

@@ -13,13 +13,14 @@
  * limitations under the License.
  */
 
-import { ArkMethod } from "arkanalyzer";
+import { ArkMethod, ts } from "arkanalyzer";
 import { BaseMetaData, MethodMatcher, MatcherTypes, MatcherCallback } from "homecheck";
 import { RuleOptionSchema } from "./config/parseRuleOptions";
 import { LongMethodRuleOptions } from "./config/types";
 import { BaseRuleChecker } from "./BaseRuleChecker";
 import { isArkUiMethod } from "./shared";
 import { PerfReporter } from "./perf";
+import { Tokenizer } from "./FragmentDetection/Tokenizer";
 
 const gMetaData: BaseMetaData = {
     severity: 2,
@@ -101,6 +102,20 @@ export class LongMethodCheck extends BaseRuleChecker<LongMethodRuleOptions> {
         const maxLines = this.getMaxCodeLinesFromConfig();
         if (codeLineCount > maxLines) {
             this.addIssueReport(method, codeLineCount, maxLines);
+            return;
+        }
+
+        // Compact but branch-heavy methods can be hard to maintain even when layout
+        // keeps the physical length below the limit. Do not flag small methods here.
+        const options = this.getOptions();
+        if (Number.isFinite(options.maxLines) || Number.isFinite(options.maxStmts)
+            || codeLineCount < Math.ceil(maxLines * 2 / 3)) {
+            return;
+        }
+        const code = method.getCode();
+        const weightedLines = code ? codeLineCount + countDecisionWeight(code) : codeLineCount;
+        if (weightedLines > maxLines) {
+            this.addIssueReport(method, codeLineCount, maxLines, 1, weightedLines);
         }
     }
 
@@ -162,13 +177,21 @@ export class LongMethodCheck extends BaseRuleChecker<LongMethodRuleOptions> {
         return body.getCfg().getStmts().length;
     }
 
-    private addIssueReport(method: ArkMethod, actualLines: number, maxLines: number, severityOverride?: number) {
-        const line = method.getLine() ?? 0;
-        const startCol = method.getColumn() ?? 0;
+    private addIssueReport(
+        method: ArkMethod,
+        actualLines: number,
+        maxLines: number,
+        severityOverride?: number,
+        weightedLines?: number
+    ): void {
+        const { line, column: startCol } = getDeclarationPosition(method);
         const endCol = startCol + method.getName().length;
         const filePath = method.getDeclaringArkFile()?.getFilePath() ?? '';
         const methodName = method.getName() ?? '';
-        const description = `Method '${methodName}' is too long. Consider refactoring. (Current: ${actualLines} lines, Max: ${maxLines})`;
+        const measurement = weightedLines === undefined
+            ? `${actualLines} lines`
+            : `${weightedLines} weighted lines from ${actualLines} code lines`;
+        const description = `Method '${methodName}' is too long. Consider refactoring. (Current: ${measurement}, Max: ${maxLines})`;
 
         this.reportIssue({
             line,
@@ -180,6 +203,42 @@ export class LongMethodCheck extends BaseRuleChecker<LongMethodRuleOptions> {
             severity: severityOverride !== undefined ? severityOverride : undefined,
         });
     }
+}
+
+function getDeclarationPosition(method: ArkMethod): { line: number; column: number } {
+    const line = method.getLine() ?? 0;
+    const column = method.getColumn() ?? 0;
+    const code = method.getCode();
+    if (!code?.trimStart().startsWith("@")) {
+        return { line, column };
+    }
+    const declaration = ts.createSourceFile("method.ets", "class Scope {\n" + code + "\n}", ts.ScriptTarget.Latest);
+    const scope = declaration.statements[0];
+    if (!scope || !ts.isClassDeclaration(scope)) {
+        return { line, column };
+    }
+    const member = scope.members.find(candidate => candidate.name?.getText(declaration) === method.getName());
+    if (!member?.name) {
+        return { line, column };
+    }
+    const position = declaration.getLineAndCharacterOfPosition(member.name.getStart(declaration));
+    return { line: line + position.line - 1, column: position.character + (position.line === 1 ? column : 0) };
+}
+
+const DECISION_TOKENS = new Set(["if", "for", "while", "case", "catch"]);
+const BOOLEAN_BRANCH_TOKENS = new Set(["&&", "||"]);
+const METHOD_TOKENIZER = new Tokenizer();
+
+function countDecisionWeight(code: string): number {
+    let weight = 0;
+    for (const token of METHOD_TOKENIZER.tokenize(code)) {
+        if (DECISION_TOKENS.has(token.value)) {
+            weight += 2;
+        } else if (BOOLEAN_BRANCH_TOKENS.has(token.value)) {
+            weight++;
+        }
+    }
+    return weight;
 }
 
 function countNonCommentCodeLines(code: string): number {

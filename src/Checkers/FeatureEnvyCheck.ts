@@ -78,9 +78,11 @@ export class FeatureEnvyCheck extends BaseRuleChecker<FeatureEnvyRuleOptions> {
             if (shouldSkipMethod(methodName) || isArkUiMethod(targetMtd)) {
                 return;
             }
-            // @Styles/@Extend declare ArkUI appearance. Their fluent attribute
-            // calls are not accesses to a movable foreign domain object.
-            if (targetMtd.hasDecorator("Styles") || targetMtd.hasDecorator("Extend")) {
+            if (targetMtd.hasDecorator("Extend")) {
+                this.checkExtension(targetMtd);
+                return;
+            }
+            if (targetMtd.hasDecorator("Styles")) {
                 return;
             }
             // AttributeModifier callbacks configure ArkUI attributes supplied by
@@ -104,27 +106,65 @@ export class FeatureEnvyCheck extends BaseRuleChecker<FeatureEnvyRuleOptions> {
             const selfClass = targetMtd.getSignature().getDeclaringClassSignature().getClassName();
             const analyzer = new FeatureEnvyAnalyzer(selfClass, buildFeatureEnvyFieldTypeMap(targetMtd));
             const analysis = analyzer.analyze(stmts);
-            const { metrics, pureMappingAdapter } = analysis;
+            const { metrics, instanceMetrics, pureMappingAdapter } = analysis;
+            if (!metrics.dominantProvider || isNonMovableFeatureEnvyTarget(metrics.dominantProvider) || pureMappingAdapter) {
+                return;
+            }
+
             const { atfdThreshold, ldaThreshold, cpfdThreshold } = this.getOptions();
-
-            if (!metrics.dominantProvider || isNonMovableFeatureEnvyTarget(metrics.dominantProvider)) {
+            if (metrics.atfd > atfdThreshold && metrics.lda < ldaThreshold && metrics.cpfd <= cpfdThreshold) {
+                this.addIssueReport(targetMtd, metrics);
                 return;
             }
 
-            if (pureMappingAdapter) {
+            // Focus the fallback on repeated, movable instance behavior.
+            // One receiver can also qualify when it accounts for at least
+            // half of all such operations, even if several objects participate.
+            const dominant = instanceMetrics.dominantAccesses > atfdThreshold
+                && instanceMetrics.dominantAccesses * 2 >= instanceMetrics.atfd;
+            if (instanceMetrics.atfd > atfdThreshold && instanceMetrics.lda < ldaThreshold
+                && (instanceMetrics.cpfd <= cpfdThreshold || dominant)) {
+                this.addIssueReport(targetMtd, instanceMetrics);
                 return;
             }
 
-            const envyDetected = metrics.atfd > atfdThreshold
-                && metrics.lda < ldaThreshold
-                && metrics.cpfd <= cpfdThreshold;
-            if (!envyDetected) {
-                return;
+            // When one typed receiver dominates even the unfiltered accesses,
+            // use the original locality ratio. Pruning one-off operations is
+            // useful for finding an owner, but shouldn't inflate that ratio.
+            if (dominant && instanceMetrics.dominantAccesses * 2 >= metrics.atfd
+                && metrics.lda < ldaThreshold) {
+                this.addIssueReport(targetMtd, {
+                    ...metrics,
+                    dominantProvider: instanceMetrics.dominantProvider,
+                    dominantAccesses: instanceMetrics.dominantAccesses
+                });
             }
-
-            this.addIssueReport(targetMtd, metrics);
         });
     }
+    /**
+     * Long fluent extensions can couple appearance to a single widget attribute API.
+     * Keep their advice and severity distinct from moving ordinary domain behavior.
+     */
+    private checkExtension(method: ArkMethod): void {
+        const code = method.getCode();
+        const widget = code && /@Extend\(\s*([\w$.]+)\s*\)/.exec(code)?.[1];
+        if (!widget || !code) {
+            return;
+        }
+        const attributes = new Set(Array.from(code.matchAll(/^\s*\.([\w$]+)\s*\(/gm), match => match[1]));
+        if (attributes.size < 2 * (this.getOptions().atfdThreshold + 1)) {
+            return;
+        }
+        const methodName = method.getName();
+        this.reportIssue({
+            ...this.getMethodPosition(method),
+            methodName,
+            severity: 1,
+            description: "Method '" + methodName + "' concentrates " + attributes.size
+                + " attribute operations on '" + widget + "'. Consider extracting a shared style or splitting the extension by purpose."
+        });
+    }
+
     private getMethodPosition(method: ArkMethod): { line: number; startCol: number; endCol: number; filePath: string } {
         const line = method.getLine() ?? 0;
         const startCol = method.getColumn() ?? 0;

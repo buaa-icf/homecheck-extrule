@@ -563,3 +563,24 @@ describe('位置信息记录', () => {
         expect(defects.mergeKey).toContain('/src/MyComponent.ets');
     });
 });
+
+describe("maintainability and diagnostic location", () => {
+    test("a dense method with little physical wrapping receives a weighted warning", () => {
+        const checker = createChecker();
+        const body = Array.from({ length: 12 }, () => "if (ready) {\n  dispatch();\n}").join("\n");
+        const tail = Array.from({ length: 13 }, () => "notify();").join("\n");
+        const method = createMockMethod({ code: "testMethod() {\n" + body + "\n" + tail + "\n}" });
+        (checker as any).check(method);
+        expect(checker.issues).toHaveLength(1);
+        expect(checker.issues[0].defect.severity).toBe(1);
+    });
+
+    test("a decorated method is reported on its declaration", () => {
+        const checker = createChecker();
+        const statements = Array.from({ length: 51 }, () => "dispatch();").join("\n");
+        const code = "@Track(\n  key\n)\ntestMethod() {\n" + statements + "\n}";
+        (checker as any).check(createMockMethod({ line: 10, code }));
+        expect(checker.issues).toHaveLength(1);
+        expect(checker.issues[0].defect.reportLine).toBe(13);
+    });
+});
