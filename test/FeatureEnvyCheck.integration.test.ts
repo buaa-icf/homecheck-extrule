@@ -63,6 +63,21 @@ beforeAll(() => {
 }, 60_000);
 
 describe("FeatureEnvyCheck integration", () => {
+    test("array length and element reads stay attributed to the foreign property owner", () => {
+        const method = collectUserMethods(scene).find(item => item.getName() === "inspectShipmentItems")!;
+        const analyzer = new FeatureEnvyAnalyzer(
+            method.getDeclaringArkClass().getName(), buildFeatureEnvyFieldTypeMap(method)
+        );
+        const evidence = analyzer.analyze(method.getBody()!.getCfg().getStmts());
+        expect(evidence.instanceMetrics).toMatchObject({
+            atfd: 4, cpfd: 1, dominantProvider: "Shipment", dominantAccesses: 4
+        });
+        expect(evidence.distinctInstanceMembers).toBe(1);
+        const checker = createChecker();
+        checker.check(method);
+        expect(checker.issues).toHaveLength(0);
+    });
+
     test("the instance fallback requires seven accesses under the default thresholds", () => {
         const method = collectUserMethods(scene).find(item => item.getName() === "consumeQuery")!;
         const base = {

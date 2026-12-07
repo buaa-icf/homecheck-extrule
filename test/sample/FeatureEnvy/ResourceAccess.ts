@@ -15,3 +15,11 @@ export async function consumeQuery(): Promise<number> {
     query.close();
     return first + second;
 }
+
+class Shipment {
+    items: number[] = [1];
+}
+
+export function inspectShipmentItems(shipment: Shipment): number {
+    return shipment.items.length + shipment.items[0];
+}

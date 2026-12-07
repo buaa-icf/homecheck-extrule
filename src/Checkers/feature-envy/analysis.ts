@@ -1,4 +1,4 @@
-import { ArkAwaitExpr, ArkMethod, Stmt } from "arkanalyzer";
+import { ArkAwaitExpr, ArkInstanceFieldRef, ArkMethod, Stmt } from "arkanalyzer";
 import { CheckerUtils } from "homecheck";
 
 const IGNORED_TYPE_ALIASES = new Set([
@@ -253,7 +253,7 @@ export class FeatureEnvyAnalyzer {
         };
 
         for (const stmt of stmts) {
-            const fieldAccess = this.classifyFieldAccess(stmt);
+            const fieldAccess = this.classifyOwnedArrayAccess(stmt) ?? this.classifyFieldAccess(stmt);
             if (fieldAccess.kind === "local") {
                 localDataAccesses++;
             } else if (fieldAccess.kind === "foreign") {
@@ -484,6 +484,20 @@ export class FeatureEnvyAnalyzer {
         }
 
         return { kind: "foreign", provider, member: fieldName };
+    }
+
+    /** Access through a foreign domain object's array property still depends on that object. */
+    private classifyOwnedArrayAccess(stmt: Stmt): FieldAccessResult | undefined {
+        const field = stmt.getFieldRef?.();
+        const arrayLength = field instanceof ArkInstanceFieldRef && field.getFieldName() === "length"
+            && isArrayProvider(this.resolveProviderFromValue(field.getBase()));
+        const base = stmt.getArrayRef?.()?.getBase() ?? (arrayLength ? field.getBase() : undefined);
+        const origin = base?.getDeclaringStmt() as AssignStmtLike | undefined;
+        if (!(origin?.getRightOp?.() instanceof ArkInstanceFieldRef)) {
+            return undefined;
+        }
+        const owner = this.classifyFieldAccess(origin);
+        return owner.kind === "foreign" && !isNonMovableFeatureEnvyTarget(owner.provider) ? owner : undefined;
     }
 
     private getMappedTargetBase(stmt: Stmt | undefined, expectedValueName: string): string {
