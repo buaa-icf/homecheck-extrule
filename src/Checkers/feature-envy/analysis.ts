@@ -1,4 +1,4 @@
-import { ArkAwaitExpr, ArkInstanceFieldRef, ArkMethod, Stmt } from "arkanalyzer";
+import { ArkAwaitExpr, ArkInstanceFieldRef, ArkMethod, ClassSignature, Stmt } from "arkanalyzer";
 import { CheckerUtils } from "homecheck";
 
 const IGNORED_TYPE_ALIASES = new Set([
@@ -493,7 +493,15 @@ export class FeatureEnvyAnalyzer {
             && isArrayProvider(this.resolveProviderFromValue(field.getBase()));
         const base = stmt.getArrayRef?.()?.getBase() ?? (arrayLength ? field.getBase() : undefined);
         const origin = base?.getDeclaringStmt() as AssignStmtLike | undefined;
-        if (!(origin?.getRightOp?.() instanceof ArkInstanceFieldRef)) {
+        const property = origin?.getRightOp?.();
+        if (!(property instanceof ArkInstanceFieldRef) || !origin) {
+            return undefined;
+        }
+        const declaring = property.getFieldSignature().getDeclaringSignature();
+        const originProject = declaring instanceof ClassSignature ? declaring.getDeclaringFileSignature().getProjectName() : "";
+        // SDK events and framework records expose arrays for their consumers.
+        // Additional evidence from these accesses cannot justify moving behavior into the SDK.
+        if (["ohosSdk", "hmsSdk", "built-in"].includes(originProject)) {
             return undefined;
         }
         const owner = this.classifyFieldAccess(origin);
