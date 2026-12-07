@@ -63,6 +63,29 @@ beforeAll(() => {
 }, 60_000);
 
 describe("FeatureEnvyCheck integration", () => {
+    test("the instance fallback requires seven accesses under the default thresholds", () => {
+        const method = collectUserMethods(scene).find(item => item.getName() === "consumeQuery")!;
+        const base = {
+            metrics: { atfd: 10, lda: 0, cpfd: 3, dominantProvider: "QueryHandle", dominantAccesses: 6 },
+            instanceMetrics: { atfd: 6, lda: 0, cpfd: 1, dominantProvider: "QueryHandle", dominantAccesses: 6 },
+            distinctInstanceMembers: 3,
+            pureMappingAdapter: false,
+        };
+        const analyze = jest.spyOn(FeatureEnvyAnalyzer.prototype, "analyze").mockReturnValue(base);
+        try {
+            const below = createChecker();
+            below.check(method);
+            expect(below.issues).toHaveLength(0);
+
+            analyze.mockReturnValue({ ...base, instanceMetrics: { ...base.instanceMetrics, atfd: 7, dominantAccesses: 7 } });
+            const atThreshold = createChecker();
+            atThreshold.check(method);
+            expect(atThreshold.issues).toHaveLength(1);
+        } finally {
+            analyze.mockRestore();
+        }
+    });
+
     test("local acquisition and cleanup are resource protocol usage", () => {
         const method = collectUserMethods(scene).find(item => item.getName() === "consumeQuery")!;
         const stmts = method.getBody()!.getCfg().getStmts();

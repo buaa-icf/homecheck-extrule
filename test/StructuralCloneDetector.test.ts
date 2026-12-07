@@ -39,4 +39,17 @@ describe("structural clone detection", () => {
         detector.addFile(file, tokenizer.tokenize(source));
         expect(detector.getMatches()).toEqual([]);
     });
+
+    test("short dense data windows need distinct source lines to qualify", () => {
+        const compressed = new StructuralCloneDetector(100);
+        const expanded = new StructuralCloneDetector(100);
+        const block = (verb: string, separator: string) =>
+            Array.from({ length: 7 }, () => verb).join(separator);
+
+        compressed.addFile(file, tokenizer.tokenize(block(first, " ") + "\n" + block(second, " ")));
+        expect(compressed.getMatches()).toEqual([]);
+
+        expanded.addFile(file, tokenizer.tokenize(block(first, "\n") + "\n" + block(second, "\n")));
+        expect(expanded.getMatches()).toContainEqual(expect.objectContaining({ tokenCount: 100 }));
+    });
 });

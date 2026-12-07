@@ -117,9 +117,10 @@ export class FeatureEnvyCheck extends BaseRuleChecker<FeatureEnvyRuleOptions> {
                 return;
             }
 
-            // Repeated reads of a single discriminator alone give no evidence
-            // that any meaningful behavior belongs to that receiver.
-            if (distinctInstanceMembers < 2) {
+            // The instance fallback discounts ancillary accesses, so demand
+            // more evidence from the remaining receiver operations.
+            const minimumInstanceAccesses = atfdThreshold + 3;
+            if (distinctInstanceMembers < 2 || instanceMetrics.atfd < minimumInstanceAccesses) {
                 return;
             }
 
@@ -128,8 +129,7 @@ export class FeatureEnvyCheck extends BaseRuleChecker<FeatureEnvyRuleOptions> {
             // half of all such operations, even if several objects participate.
             const dominant = instanceMetrics.dominantAccesses > atfdThreshold
                 && instanceMetrics.dominantAccesses * 2 >= instanceMetrics.atfd;
-            if (instanceMetrics.atfd > atfdThreshold && instanceMetrics.lda < ldaThreshold
-                && (instanceMetrics.cpfd <= cpfdThreshold || dominant)) {
+            if (instanceMetrics.lda < ldaThreshold && (instanceMetrics.cpfd <= cpfdThreshold || dominant)) {
                 this.addIssueReport(targetMtd, instanceMetrics);
                 return;
             }

@@ -22,7 +22,9 @@ interface MethodFragment {
 
 const MAX_REPRESENTATIVES = 32;
 const METHOD_SIMILARITY = 0.8;
+const SHORT_METHOD_SIMILARITY = 0.9;
 const MIN_SHARED_OPERATIONS = 3;
+const MAX_TOKENS_PER_SOURCE_LINE = 16;
 
 // Keep these bounded searches separate from the linear-time exact index.
 // Very common signatures are skipped rather than expanded quadratically.
@@ -59,6 +61,7 @@ export class StructuralCloneDetector {
 
     private findLocalRepeats(file: string, tokens: Token[]): void {
         const window = this.minimumTokens;
+        const minimumSourceLines = Math.ceil(window / MAX_TOKENS_PER_SOURCE_LINE);
         if (tokens.length < window * 2) {
             return;
         }
@@ -77,13 +80,15 @@ export class StructuralCloneDetector {
             let lastEnd = -1;
             for (let first = 0; first < locations.length - 1; first++) {
                 const left = locations[first];
-                if (left.startIndex <= lastEnd || !startsExecutableFragment(tokens, left.startIndex)) {
+                if (left.startIndex <= lastEnd || !startsExecutableFragment(tokens, left.startIndex)
+                    || !spansSourceLines(tokens, left, window, minimumSourceLines)) {
                     continue;
                 }
                 const right = locations.slice(first + 1).find(candidate =>
                     candidate.startIndex >= left.startIndex + window
                     && candidate.startLine > left.endLine
                     && startsExecutableFragment(tokens, candidate.startIndex)
+                    && spansSourceLines(tokens, candidate, window, minimumSourceLines)
                     && haveConsistentNames(tokens, left.startIndex, candidate.startIndex, window)
                 );
                 if (right) {
@@ -171,12 +176,14 @@ export class StructuralCloneDetector {
         }
         const normalizedMatch = first.normalized.length === second.normalized.length
             && first.normalized.every((token, index) => token === second.normalized[index]);
+        const tokenCount = Math.min(first.exact.length, second.exact.length);
+        const requiredSimilarity = tokenCount < this.minimumTokens ? SHORT_METHOD_SIMILARITY : METHOD_SIMILARITY;
         const similarity = normalizedMatch ? 1 : lcsSimilarity(first.exact, second.exact);
-        if (similarity < METHOD_SIMILARITY) {
+        if (similarity < requiredSimilarity) {
             return;
         }
         const [location1, location2] = a.file.localeCompare(b.file) <= 0 ? [a, b] : [b, a];
-        output.push({ location1, location2, tokenCount: Math.min(first.exact.length, second.exact.length), similarity });
+        output.push({ location1, location2, tokenCount, similarity });
     }
 }
 
@@ -201,6 +208,24 @@ function startsExecutableFragment(tokens: Token[], start: number): boolean {
     return EXECUTABLE_KEYWORDS.has(head.value)
         || (head.type === TokenType.IDENTIFIER && (next === "." || next === "(" || next === "="))
         || (head.value === "this" && next === ".");
+}
+
+function spansSourceLines(tokens: Token[], fragment: FragmentLocation, length: number, minimum: number): boolean {
+    if (fragment.endLine - fragment.startLine + 1 < minimum) {
+        return false;
+    }
+    let previousLine = 0;
+    let count = 0;
+    for (let index = fragment.startIndex; index < fragment.startIndex + length; index++) {
+        const line = tokens[index].line;
+        if (line !== previousLine) {
+            previousLine = line;
+            if (++count >= minimum) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 function haveConsistentNames(tokens: Token[], first: number, second: number, length: number): boolean {
