@@ -1,4 +1,4 @@
-import { ArkMethod, Stmt } from "arkanalyzer";
+import { ArkAwaitExpr, ArkMethod, Stmt } from "arkanalyzer";
 import { CheckerUtils } from "homecheck";
 
 const IGNORED_TYPE_ALIASES = new Set([
@@ -9,6 +9,7 @@ const IGNORED_TYPE_ALIASES = new Set([
 const DEFAULT_IGNORED_CLASSES = new Set<string>([
     "String", "Number", "Boolean", "Object", "Array", "Date", "Math", "RegExp", "JSON", "Symbol", "BigInt", "Error", "Promise",
     "Record", "Map", "Set", "WeakMap", "WeakSet",
+    "Function", "FunctionConstructor", "CallableFunction", "NewableFunction",
     "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError",
     "ArrayBuffer", "SharedArrayBuffer", "DataView", "RegExpMatchArray",
     "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
@@ -35,12 +36,13 @@ export interface FeatureEnvyMetrics {
 export interface FeatureEnvyAnalysisResult {
     metrics: FeatureEnvyMetrics;
     instanceMetrics: FeatureEnvyMetrics;
+    distinctInstanceMembers: number;
     pureMappingAdapter: boolean;
 }
 
 type FieldAccessResult =
     | { kind: "local" }
-    | { kind: "foreign"; provider: string }
+    | { kind: "foreign"; provider: string; member: string }
     | { kind: "ignored" };
 
 type ValueLike = {
@@ -217,29 +219,36 @@ export class FeatureEnvyAnalyzer {
     ) {}
 
     public analyze(stmts: Stmt[]): FeatureEnvyAnalysisResult {
-        const { metrics, instanceMetrics } = this.collectMetrics(stmts);
+        const evidence = this.collectMetrics(stmts);
         return {
-            metrics,
-            instanceMetrics,
-            pureMappingAdapter: metrics.dominantProvider !== "" && this.isPureMappingAdapterMethod(stmts)
+            ...evidence,
+            pureMappingAdapter: evidence.metrics.dominantProvider !== "" && this.isPureMappingAdapterMethod(stmts)
         };
     }
 
-    private collectMetrics(stmts: Stmt[]): Pick<FeatureEnvyAnalysisResult, "metrics" | "instanceMetrics"> {
+    private collectMetrics(stmts: Stmt[]): Omit<FeatureEnvyAnalysisResult, "pureMappingAdapter"> {
         let localDataAccesses = 0;
         const providerAccesses = new Map<string, number>();
         const instanceAccesses = new Map<string, number>();
         const isDomainProvider = new Map<string, boolean>();
+        const membersByProvider = new Map<string, Set<string>>();
+        const releasedAcquisitions = this.collectReleasedAcquisitions(stmts);
 
-        const countAccess = (provider: string, instance: boolean): void => {
+        const countAccess = (provider: string, instance: boolean, member: string): void => {
             incrementCount(providerAccesses, provider);
             if (!instance) {
                 return;
             }
             const movable = isDomainProvider.get(provider) ?? !isNonMovableFeatureEnvyTarget(provider);
             isDomainProvider.set(provider, movable);
-            if (movable) {
-                incrementCount(instanceAccesses, provider);
+            if (!movable) {
+                return;
+            }
+            incrementCount(instanceAccesses, provider);
+            if (member) {
+                const members = membersByProvider.get(provider) ?? new Set<string>();
+                members.add(member);
+                membersByProvider.set(provider, members);
             }
         };
 
@@ -248,7 +257,7 @@ export class FeatureEnvyAnalyzer {
             if (fieldAccess.kind === "local") {
                 localDataAccesses++;
             } else if (fieldAccess.kind === "foreign") {
-                countAccess(fieldAccess.provider, true);
+                countAccess(fieldAccess.provider, true, fieldAccess.member);
             }
 
             if (this.isLocalFieldWrite(stmt)) {
@@ -258,8 +267,11 @@ export class FeatureEnvyAnalyzer {
             this.forEachUniqueInvoke(stmt, (invoke) => {
                 const provider = this.resolveInvokeProvider(invoke);
                 if (this.isForeignProvider(provider)) {
-                    const hasReceiver = typeof (invoke as { getBase?: () => ValueLike }).getBase === "function";
-                    countAccess(provider, hasReceiver && !this.isConstructorInvoke(invoke));
+                    const receiver = (invoke as { getBase?: () => ValueLike }).getBase?.();
+                    const origin = receiver?.getDeclaringStmt?.();
+                    const member = invoke.getMethodSignature()?.getMethodSubSignature?.()?.getMethodName?.() ?? "";
+                    const lifecycleAccess = origin != null && releasedAcquisitions.has(origin);
+                    countAccess(provider, !!receiver && !lifecycleAccess && !this.isConstructorInvoke(invoke), member);
                 }
             });
         }
@@ -269,8 +281,32 @@ export class FeatureEnvyAnalyzer {
         const repeatedInstances = new Map([...instanceAccesses].filter(([, count]) => count > 1));
         return {
             metrics: this.buildMetrics(providerAccesses, localDataAccesses),
-            instanceMetrics: this.buildMetrics(repeatedInstances, localDataAccesses)
+            instanceMetrics: this.buildMetrics(repeatedInstances, localDataAccesses),
+            distinctInstanceMembers: [...repeatedInstances.keys()].reduce((total, provider) =>
+                total + (membersByProvider.get(provider)?.size ?? 0), 0)
         };
+    }
+
+    /** Locally acquired and released resources are used through their protocol. */
+    private collectReleasedAcquisitions(stmts: Stmt[]): Set<Stmt> {
+        const released = new Set<Stmt>();
+        for (const stmt of stmts) {
+            const invoke = CheckerUtils.getInvokeExprFromStmt(stmt);
+            const name = invoke?.getMethodSignature()?.getMethodSubSignature?.()?.getMethodName?.();
+            if (name !== "close" && name !== "dispose") {
+                continue;
+            }
+            const receiver = (invoke as { getBase?: () => ValueLike }).getBase?.();
+            const origin = receiver?.getDeclaringStmt?.() as AssignStmtLike | undefined;
+            const value = origin?.getRightOp?.();
+            const acquisition = value instanceof ArkAwaitExpr
+                ? (value.getPromise() as ValueLike)?.getDeclaringStmt?.()
+                : origin;
+            if (origin && acquisition && CheckerUtils.getInvokeExprFromStmt(acquisition)) {
+                released.add(origin);
+            }
+        }
+        return released;
     }
 
     private buildMetrics(providers: Map<string, number>, localAccesses: number): FeatureEnvyMetrics {
@@ -447,7 +483,7 @@ export class FeatureEnvyAnalyzer {
             return { kind: "ignored" };
         }
 
-        return { kind: "foreign", provider };
+        return { kind: "foreign", provider, member: fieldName };
     }
 
     private getMappedTargetBase(stmt: Stmt | undefined, expectedValueName: string): string {

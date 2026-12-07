@@ -6,7 +6,7 @@ import { FragmentLocation } from "./HashIndex";
 import { buildQGramProfile, lcsSimilarity, qgramJaccard } from "./SimilarityScorer";
 import { Token, TokenType } from "./Token";
 import { Tokenizer } from "./Tokenizer";
-import { shouldSkipMethod } from "../shared";
+import { isArkUiMethod, shouldSkipMethod } from "../shared";
 
 export interface StructuralClone extends MergedClone {
     similarity: number;
@@ -77,12 +77,13 @@ export class StructuralCloneDetector {
             let lastEnd = -1;
             for (let first = 0; first < locations.length - 1; first++) {
                 const left = locations[first];
-                if (left.startIndex <= lastEnd) {
+                if (left.startIndex <= lastEnd || !startsExecutableFragment(tokens, left.startIndex)) {
                     continue;
                 }
                 const right = locations.slice(first + 1).find(candidate =>
                     candidate.startIndex >= left.startIndex + window
                     && candidate.startLine > left.endLine
+                    && startsExecutableFragment(tokens, candidate.startIndex)
                     && haveConsistentNames(tokens, left.startIndex, candidate.startIndex, window)
                 );
                 if (right) {
@@ -117,7 +118,10 @@ export class StructuralCloneDetector {
             for (const method of owner.getMethods?.() ?? []) {
                 const name = method.getName();
                 const position = method.getImplOriginFullPosition?.();
-                if (shouldSkipMethod(name) || !position || position.getLastLine() - position.getFirstLine() < 5) {
+                // The mandatory ArkUI entry point is a poor identity for near matches.
+                // Exact matching still sees those bodies; named builders remain eligible.
+                if (shouldSkipMethod(name) || (name === "build" && isArkUiMethod(method))
+                    || !position || position.getLastLine() - position.getFirstLine() < 5) {
                     continue;
                 }
                 const bucket = this.methods.get(name);
@@ -174,6 +178,29 @@ export class StructuralCloneDetector {
         const [location1, location2] = a.file.localeCompare(b.file) <= 0 ? [a, b] : [b, a];
         output.push({ location1, location2, tokenCount: Math.min(first.exact.length, second.exact.length), similarity });
     }
+}
+
+const STATEMENT_BOUNDARY = new Set([";", "{", "}"]);
+const NON_STATEMENT_NAMES = new Set(["case", "default", "else", "catch", "finally"]);
+const EXECUTABLE_KEYWORDS = new Set(["const", "let", "var", "if", "for", "while", "switch", "return", "throw", "await"]);
+
+/**
+ * Anchor each supplemental fragment at a statement, not at a property chain,
+ * an array/record initializer entry, or a token partway through another line.
+ */
+function startsExecutableFragment(tokens: Token[], start: number): boolean {
+    const head = tokens[start];
+    const previous = tokens[start - 1];
+    const next = tokens[start + 1]?.value;
+    if ((previous?.line === head.line && !STATEMENT_BOUNDARY.has(previous.value))
+        || (previous && (previous.value === "." || previous.value === "," || previous.value === "("
+            || previous.value === "[" || previous.value === ":" || previous.value === "="))
+        || NON_STATEMENT_NAMES.has(head.value) || next === ":") {
+        return false;
+    }
+    return EXECUTABLE_KEYWORDS.has(head.value)
+        || (head.type === TokenType.IDENTIFIER && (next === "." || next === "(" || next === "="))
+        || (head.value === "this" && next === ".");
 }
 
 function haveConsistentNames(tokens: Token[], first: number, second: number, length: number): boolean {

@@ -63,8 +63,19 @@ beforeAll(() => {
 }, 60_000);
 
 describe("FeatureEnvyCheck integration", () => {
+    test("local acquisition and cleanup are resource protocol usage", () => {
+        const method = collectUserMethods(scene).find(item => item.getName() === "consumeQuery")!;
+        const stmts = method.getBody()!.getCfg().getStmts();
+        const analysis = new FeatureEnvyAnalyzer(
+            method.getDeclaringArkClass().getName(),
+            buildFeatureEnvyFieldTypeMap(method)
+        ).analyze(stmts);
+        expect(analysis.metrics.dominantProvider).toBe("QueryHandle");
+        expect(analysis.instanceMetrics.atfd).toBe(0);
+    });
+
     test("suppresses non-movable targets but preserves typed domain targets", () => {
-        for (const provider of ["any", "ESObject", "console", "Logger", "LogUtil", "BusinessError", "@built-in/lib.es5.d.ts: Date"]) {
+        for (const provider of ["any", "ESObject", "Function", "CallableFunction", "console", "Logger", "LogUtil", "BusinessError", "@built-in/lib.es5.d.ts: Date"]) {
             expect(isNonMovableFeatureEnvyTarget(provider)).toBe(true);
         }
         for (const provider of ["ITransactionInfo|undefined", "IOrderInfo|undefined", "AppStorage"]) {

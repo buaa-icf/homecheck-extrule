@@ -106,7 +106,7 @@ export class FeatureEnvyCheck extends BaseRuleChecker<FeatureEnvyRuleOptions> {
             const selfClass = targetMtd.getSignature().getDeclaringClassSignature().getClassName();
             const analyzer = new FeatureEnvyAnalyzer(selfClass, buildFeatureEnvyFieldTypeMap(targetMtd));
             const analysis = analyzer.analyze(stmts);
-            const { metrics, instanceMetrics, pureMappingAdapter } = analysis;
+            const { metrics, instanceMetrics, distinctInstanceMembers, pureMappingAdapter } = analysis;
             if (!metrics.dominantProvider || isNonMovableFeatureEnvyTarget(metrics.dominantProvider) || pureMappingAdapter) {
                 return;
             }
@@ -114,6 +114,12 @@ export class FeatureEnvyCheck extends BaseRuleChecker<FeatureEnvyRuleOptions> {
             const { atfdThreshold, ldaThreshold, cpfdThreshold } = this.getOptions();
             if (metrics.atfd > atfdThreshold && metrics.lda < ldaThreshold && metrics.cpfd <= cpfdThreshold) {
                 this.addIssueReport(targetMtd, metrics);
+                return;
+            }
+
+            // Repeated reads of a single discriminator alone give no evidence
+            // that any meaningful behavior belongs to that receiver.
+            if (distinctInstanceMembers < 2) {
                 return;
             }
 

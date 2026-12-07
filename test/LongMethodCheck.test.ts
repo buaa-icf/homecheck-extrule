@@ -573,6 +573,10 @@ describe("maintainability and diagnostic location", () => {
         (checker as any).check(method);
         expect(checker.issues).toHaveLength(1);
         expect(checker.issues[0].defect.severity).toBe(1);
+
+        const syntheticChecker = createChecker();
+        (syntheticChecker as any).check(createMockMethod({ name: "%AM1", code: method.getCode() }));
+        expect(syntheticChecker.issues).toHaveLength(0);
     });
 
     test("a decorated method is reported on its declaration", () => {

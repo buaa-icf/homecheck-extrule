@@ -1,3 +1,4 @@
+import { ts } from "arkanalyzer";
 import { Tokenizer } from "../FragmentDetection/Tokenizer";
 
 const CONDITIONAL_TOKENIZER = new Tokenizer({ skipComments: true });
@@ -320,6 +321,11 @@ export function collectRelatedSwitches(blocks: SourceSwitchBlock[], threshold: n
                 continue;
             }
             const cases = family.flatMap(item => item.cases);
+            const labels = cases.filter(item => item.label !== "default").map(item => item.label);
+            const disjoint = new Set(labels).size === labels.length;
+            if (!disjoint && !family.every(item => isLiteralReturnTable(item.block.text))) {
+                continue;
+            }
             if (cases.length >= threshold && (!best || cases.length > best.cases.length)) {
                 best = { first: family[0].block, last: family[family.length - 1].block, selector, cases };
             }
@@ -329,4 +335,24 @@ export function collectRelatedSwitches(blocks: SourceSwitchBlock[], threshold: n
         }
     }
     return results;
+}
+
+
+function isLiteralReturnTable(code: string): boolean {
+    const file = ts.createSourceFile("dispatch.ts", code, ts.ScriptTarget.Latest);
+    const statement = file.statements[0];
+    if (!statement || !ts.isSwitchStatement(statement)) {
+        return false;
+    }
+    return statement.caseBlock.clauses.length > 0 && statement.caseBlock.clauses.every(clause => {
+        const first = clause.statements[0];
+        if (clause.statements.length !== 1 || !first || !ts.isReturnStatement(first) || !first.expression) {
+            return false;
+        }
+        const value = first.expression;
+        return ts.isStringLiteralLike(value) || ts.isNumericLiteral(value)
+            || value.kind === ts.SyntaxKind.TrueKeyword
+            || value.kind === ts.SyntaxKind.FalseKeyword
+            || value.kind === ts.SyntaxKind.NullKeyword;
+    });
 }

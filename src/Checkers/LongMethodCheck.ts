@@ -18,7 +18,7 @@ import { BaseMetaData, MethodMatcher, MatcherTypes, MatcherCallback } from "home
 import { RuleOptionSchema } from "./config/parseRuleOptions";
 import { LongMethodRuleOptions } from "./config/types";
 import { BaseRuleChecker } from "./BaseRuleChecker";
-import { isArkUiMethod } from "./shared";
+import { isArkUiMethod, shouldSkipMethod } from "./shared";
 import { PerfReporter } from "./perf";
 import { Tokenizer } from "./FragmentDetection/Tokenizer";
 
@@ -108,7 +108,7 @@ export class LongMethodCheck extends BaseRuleChecker<LongMethodRuleOptions> {
         // Compact but branch-heavy methods can be hard to maintain even when layout
         // keeps the physical length below the limit. Do not flag small methods here.
         const options = this.getOptions();
-        if (Number.isFinite(options.maxLines) || Number.isFinite(options.maxStmts)
+        if (shouldSkipMethod(method.getName()) || Number.isFinite(options.maxLines) || Number.isFinite(options.maxStmts)
             || codeLineCount < Math.ceil(maxLines * 2 / 3)) {
             return;
         }

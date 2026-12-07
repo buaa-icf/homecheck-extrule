@@ -29,4 +29,14 @@ describe("structural clone detection", () => {
         detector.addFile(file, tokenizer.tokenize(first + "\n" + "save(second); cancel(second); open(second);"));
         expect(detector.getMatches()).toEqual([]);
     });
+
+    test("a repeated stretch of fluent attributes is not a detached clone", () => {
+        const detector = new StructuralCloneDetector(15);
+        const source = [
+            "if (ready) layout()", "  .size(1).padding(2).width(3).color(4);",
+            "const node = widget()", "  .size(5).padding(6).width(7).color(8);"
+        ].join("\n");
+        detector.addFile(file, tokenizer.tokenize(source));
+        expect(detector.getMatches()).toEqual([]);
+    });
 });
