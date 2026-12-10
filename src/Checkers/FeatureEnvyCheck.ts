@@ -78,11 +78,7 @@ export class FeatureEnvyCheck extends BaseRuleChecker<FeatureEnvyRuleOptions> {
             if (shouldSkipMethod(methodName) || isArkUiMethod(targetMtd)) {
                 return;
             }
-            if (targetMtd.hasDecorator("Extend")) {
-                this.checkExtension(targetMtd);
-                return;
-            }
-            if (targetMtd.hasDecorator("Styles")) {
+            if (targetMtd.hasDecorator("Extend") || targetMtd.hasDecorator("Styles")) {
                 return;
             }
             // AttributeModifier callbacks configure ArkUI attributes supplied by
@@ -147,30 +143,6 @@ export class FeatureEnvyCheck extends BaseRuleChecker<FeatureEnvyRuleOptions> {
             }
         });
     }
-    /**
-     * Long fluent extensions can couple appearance to a single widget attribute API.
-     * Keep their advice and severity distinct from moving ordinary domain behavior.
-     */
-    private checkExtension(method: ArkMethod): void {
-        const code = method.getCode();
-        const widget = code && /@Extend\(\s*([\w$.]+)\s*\)/.exec(code)?.[1];
-        if (!widget || !code) {
-            return;
-        }
-        const attributes = new Set(Array.from(code.matchAll(/^\s*\.([\w$]+)\s*\(/gm), match => match[1]));
-        if (attributes.size < 2 * (this.getOptions().atfdThreshold + 1)) {
-            return;
-        }
-        const methodName = method.getName();
-        this.reportIssue({
-            ...this.getMethodPosition(method),
-            methodName,
-            severity: 1,
-            description: "Method '" + methodName + "' concentrates " + attributes.size
-                + " attribute operations on '" + widget + "'. Consider extracting a shared style or splitting the extension by purpose."
-        });
-    }
-
     private getMethodPosition(method: ArkMethod): { line: number; startCol: number; endCol: number; filePath: string } {
         const line = method.getLine() ?? 0;
         const startCol = method.getColumn() ?? 0;

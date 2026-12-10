@@ -2,7 +2,6 @@ import {
     calculateCaseLineCounts,
     collectBraceDelimitedBlock,
     collectSourceSwitchBlocks,
-    collectRelatedSwitches,
     countCases,
     countElseIfChainBranches,
     isNestedInsideElseBlock,
@@ -11,31 +10,6 @@ import {
 } from "../src/Checkers/switch-statement/sourceAnalysis";
 
 describe("switch-statement source analysis", () => {
-    test("combines short switches sharing both a selector and a case family", () => {
-        const switches = collectSourceSwitchBlocks([
-            "switch (control.kind) {",
-            "  case Mode.Read: start(); break;",
-            "  case Mode.Write: save(); break;",
-            "}",
-            "switch (control.kind) {",
-            "  case Mode.Pause: pause(); break;",
-            "  case Mode.Stop: stop(); break;",
-            "}"
-        ]);
-        expect(collectRelatedSwitches(switches, 4)).toHaveLength(1);
-        expect(collectRelatedSwitches(switches, 5)).toHaveLength(0);
-
-        const disjoint = [{ ...switches[0] }, { ...switches[1], text: switches[1].text.replace(/Mode\./g, "Action.") }];
-        expect(collectRelatedSwitches(disjoint, 4)).toHaveLength(0);
-    });
-
-    test("reports repeated literal return tables without merging independent dispatch passes", () => {
-        const table = ["switch (mode) {", "case 1: return 'on';", "default: return 'off';", "}"];
-        const update = ["switch (mode) {", "case 1: run(); break;", "default: cleanup();", "}"];
-        expect(collectRelatedSwitches(collectSourceSwitchBlocks([...table, ...table]), 4)).toHaveLength(1);
-        expect(collectRelatedSwitches(collectSourceSwitchBlocks([...table, ...update]), 4)).toHaveLength(0);
-    });
-
     test("CFG 节点必须自身以 switch 开始，不能只是在外层文本中包含 switch", () => {
         expect(startsWithSwitch("  switch (kind) {")).toBe(true);
         expect(startsWithSwitch("callback(() => { switch (kind) {")).toBe(false);

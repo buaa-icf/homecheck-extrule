@@ -565,14 +565,13 @@ describe('位置信息记录', () => {
 });
 
 describe("maintainability and diagnostic location", () => {
-    test("a dense method with little physical wrapping receives a weighted warning", () => {
+    test("branch-heavy methods below the line threshold remain unreported", () => {
         const checker = createChecker();
         const body = Array.from({ length: 12 }, () => "if (ready) {\n  dispatch();\n}").join("\n");
         const tail = Array.from({ length: 13 }, () => "notify();").join("\n");
         const method = createMockMethod({ code: "testMethod() {\n" + body + "\n" + tail + "\n}" });
         (checker as any).check(method);
-        expect(checker.issues).toHaveLength(1);
-        expect(checker.issues[0].defect.severity).toBe(1);
+        expect(checker.issues).toHaveLength(0);
 
         const syntheticChecker = createChecker();
         (syntheticChecker as any).check(createMockMethod({ name: "%AM1", code: method.getCode() }));

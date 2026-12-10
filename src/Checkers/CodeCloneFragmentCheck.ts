@@ -14,7 +14,6 @@
  */
 
 import { ArkFile } from "arkanalyzer";
-import { StructuralCloneDetector } from "./FragmentDetection/StructuralCloneDetector";
 import {
     AdviceChecker,
     BaseMetaData,
@@ -81,7 +80,6 @@ export class CodeCloneFragmentCheck implements AdviceChecker {
     public arkFiles: ArkFile[] = [];
 
     private options: FragmentCloneRuleOptions = parseFragmentCloneOptions();
-    private structuralClones?: StructuralCloneDetector;
     private diagnostics: FragmentCloneDiagnostics = createEmptyDiagnostics();
 
     private cloneMatcher: CloneMatcher;
@@ -115,10 +113,6 @@ export class CodeCloneFragmentCheck implements AdviceChecker {
 
             this.cloneMatcher = this.createCloneMatcher(this.options);
             this.tokenizer = this.createTokenizer(this.options);
-            this.structuralClones = this.options.normalizeIdentifiers && !this.options.enableCloneClasses
-                && this.options.minimumTokens >= 64
-                ? new StructuralCloneDetector(this.options.minimumTokens)
-                : undefined;
         });
     }
 
@@ -197,7 +191,6 @@ export class CodeCloneFragmentCheck implements AdviceChecker {
                     () => this.cloneMatcher.processFile(tokens, filePath)
                 );
                 this.fileCache.set(filePath, arkFile);
-                this.structuralClones?.addFile(arkFile, tokens);
                 // Type-3近似克隆才需要原始Token；默认精确模式只保留紧凑Token ID。
                 if (this.options.similarityThreshold < 1.0) {
                     this.fileTokenCache.set(filePath, tokens);
@@ -263,14 +256,7 @@ export class CodeCloneFragmentCheck implements AdviceChecker {
                     )
                     : [];
 
-                const structuralMatches = this.structuralClones?.getMatches() ?? [];
-                const structuralSet = new Set<MergedClone>(structuralMatches);
-                const selectedStructural = deduplicateMergedClones([
-                    ...exactClones,
-                    ...nearMissClones,
-                    ...structuralMatches
-                ]).filter((clone): clone is (typeof structuralMatches)[number] => structuralSet.has(clone));
-                if (exactClones.length === 0 && nearMissClones.length === 0 && selectedStructural.length === 0) {
+                if (exactClones.length === 0 && nearMissClones.length === 0) {
                     return;
                 }
 
@@ -290,13 +276,6 @@ export class CodeCloneFragmentCheck implements AdviceChecker {
                     for (const clone of nearMissClones) {
                         this.addIssueReport(this.createNearMissReport(clone));
                     }
-                    for (const clone of selectedStructural) {
-                        if (clone.similarity === 1) {
-                            this.addIssueReport(this.createCloneReport(clone));
-                        } else {
-                            this.addIssueReport(this.createNearMissReport(clone));
-                        }
-                    }
                 });
             });
         } finally {
@@ -309,7 +288,6 @@ export class CodeCloneFragmentCheck implements AdviceChecker {
         this.fileTokenCache.clear();
         this.fileCache.clear();
         this.locationCache.clear();
-        this.structuralClones = undefined;
     }
 
     /**
